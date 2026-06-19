@@ -1,0 +1,46 @@
+{
+    "model": {
+        "path": "models/Qwen_Qwen3.5-4B-Q4_K_M.gguf",
+        "format": "gguf",
+        "name": "",
+        "version": ""
+    },
+    "orchestrator": {
+        "policy": "balanced",
+        "resource_poll_interval_ms": 500,
+        "enable_auto_optimization": true,
+        "min_resource_score": 0.3,
+        "agents": [
+            {
+                "name": "MetricAgent",
+                "priority": "High",
+                "enabled": true,
+                "skills": ["Profiling"]
+            },
+            {
+                "name": "LoadingAgent",
+                "priority": "Critical",
+                "enabled": true,
+                "skills": []
+            },
+            {
+                "name": "InferenceAgent",
+                "priority": "Critical",
+                "enabled": true,
+                "skills": []
+            },
+            {
+                "name": "OptimizationAgent",
+                "priority": "Normal",
+                "enabled": true,
+                "skills": ["QuantizationINT8", "PruningLite", "MemoryAlloc"]
+            }
+        ]
+    },
+    "memory": {
+        "safety_margin_bytes": 268435456,
+        "vram_reserve_ratio": 0.1,
+        "enable_swap_fallback": false,
+        "monitored_devices": ["cpu"]
+    }
+}

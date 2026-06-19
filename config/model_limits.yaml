@@ -1,0 +1,23 @@
+# Model safety limits and hardware constraints
+model_limits:
+  "default":
+    max_memory_gb: 32
+    recommended_precision: "FP16"
+    min_ram_gb: 8
+    min_vram_gb: 0
+    supported_devices:
+      - cpu
+      - cuda
+      - metal
+
+  "llama-7b":
+    max_memory_gb: 14
+    recommended_precision: "INT8"
+    min_ram_gb: 8
+    min_vram_gb: 6
+
+  "llama-13b":
+    max_memory_gb: 26
+    recommended_precision: "INT8"
+    min_ram_gb: 16
+    min_vram_gb: 12
