@@ -26,3 +26,5 @@ venv/
 
 # Config overrides
 config/local_*
+
+./models

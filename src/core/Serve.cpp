@@ -338,6 +338,33 @@ HttpRequest ServeHandler::parseRequest(const std::string& raw) {
 }
 
 HttpResponse ServeHandler::handleRequest(const HttpRequest& req, int client_fd) {
+    // API key auth check
+    if (!api_key_.empty()) {
+        auto auth_it = req.headers.find("Authorization");
+        bool authorized = false;
+        if (auth_it != req.headers.end()) {
+            const auto& val = auth_it->second;
+            // Support "Bearer <key>" and "Bearer<key>" (no space)
+            auto bearer_pos = val.find("Bearer");
+            if (bearer_pos != std::string::npos) {
+                std::string token = val.substr(bearer_pos + 6);
+                // Skip leading spaces
+                while (!token.empty() && token[0] == ' ') token.erase(0, 1);
+                if (token == api_key_) authorized = true;
+            }
+        }
+        if (!authorized) {
+            HttpResponse resp;
+            resp.status_code = 401;
+            json::Object err;
+            err["error"] = json::Value("unauthorized");
+            err["message"] = json::Value("Invalid API key. Use Authorization: Bearer <key>");
+            resp.body = json::Value(std::move(err)).serialize(2);
+            resp.extra_headers["WWW-Authenticate"] = "Bearer";
+            return resp;
+        }
+    }
+
     // CORS preflight
     if (req.method == "OPTIONS") {
         HttpResponse resp;
@@ -473,6 +500,18 @@ HttpResponse ServeHandler::handleChatCompletions(const HttpRequest& req, int cli
     chat_req.top_p = json["top_p"].is_float() ? json["top_p"].as_float() : 0.9;
     chat_req.stream = json["stream"].is_bool() && json["stream"].as_bool();
 
+    // Extract conversation_id from header or body
+    auto conv_hdr = req.headers.find("X-Conversation-Id");
+    if (conv_hdr != req.headers.end() && !conv_hdr->second.empty()) {
+        chat_req.conversation_id = conv_hdr->second;
+    } else {
+        chat_req.conversation_id = json["conversation_id"].is_string()
+            ? json["conversation_id"].as_string() : "";
+    }
+    if (chat_req.conversation_id.empty()) {
+        chat_req.conversation_id = "conv_" + generateId();
+    }
+
     // Parse messages
     auto msgs = json["messages"];
     if (msgs.is_array()) {
@@ -482,6 +521,46 @@ HttpResponse ServeHandler::handleChatCompletions(const HttpRequest& req, int cli
             msg.role = m["role"].is_string() ? m["role"].as_string() : "user";
             msg.content = m["content"].is_string() ? m["content"].as_string() : "";
             chat_req.messages.push_back(msg);
+        }
+    }
+
+    // Merge with stored conversation history if this is a continuation
+    auto conv_it = conversations_.find(chat_req.conversation_id);
+    if (conv_it != conversations_.end() && !conv_it->second.empty()) {
+        auto& history = conv_it->second;
+        // Only merge if the incoming messages don't start from scratch
+        // Check if first incoming message matches first history message
+        bool is_new_conversation = false;
+        if (!chat_req.messages.empty() && !history.empty()) {
+            const auto& first_in = chat_req.messages[0];
+            const auto& first_hist = history[0];
+            is_new_conversation = (first_in.role != first_hist.role ||
+                                   first_in.content != first_hist.content);
+        } else {
+            is_new_conversation = true;
+        }
+
+        if (!is_new_conversation) {
+            if (chat_req.messages.size() < history.size()) {
+                chat_req.messages = history;
+            }
+        }
+    }
+
+    // Store user messages in conversation history
+    {
+        auto& history = conversations_[chat_req.conversation_id];
+        bool first_entry = history.empty();
+        if (first_entry) {
+            history = chat_req.messages;
+        } else {
+            // Append any new user messages not already in history
+            // Messages before the last assistant in history are already stored
+            if (chat_req.messages.size() > history.size()) {
+                for (size_t i = history.size(); i < chat_req.messages.size(); ++i) {
+                    history.push_back(chat_req.messages[i]);
+                }
+            }
         }
     }
 
@@ -719,6 +798,9 @@ HttpResponse ServeHandler::handleChatCompletions(const HttpRequest& req, int cli
             ev["created"] = json::Value(static_cast<int64_t>(std::time(nullptr)));
             ev["model"] = json::Value(chat_req.model);
             ev["choices"] = json::Value(std::move(choices));
+            if (!chat_req.conversation_id.empty()) {
+                ev["conversation_id"] = json::Value(chat_req.conversation_id);
+            }
             json::Object usage;
             int ptokens = static_cast<int>(prompt.size() / 4);
             usage["prompt_tokens"] = json::Value(ptokens);
@@ -730,6 +812,23 @@ HttpResponse ServeHandler::handleChatCompletions(const HttpRequest& req, int cli
 
         // Done marker
         sendSseDone(client_fd);
+
+        // Store conversation history
+        {
+            auto& history = conversations_[chat_req.conversation_id];
+            if (detected_tools.empty()) {
+                history.push_back({"assistant", full_content});
+            } else {
+                std::string tc_json = "[";
+                for (size_t i = 0; i < detected_tools.size(); ++i) {
+                    if (i > 0) tc_json += ",";
+                    tc_json += "{\"name\":\"" + detected_tools[i].name +
+                               "\",\"arguments\":" + detected_tools[i].arguments + "}";
+                }
+                tc_json += "]";
+                history.push_back({"assistant", tc_json});
+            }
+        }
 
         metrics.trackInference();
         metrics.trackToken(token_count);
@@ -766,6 +865,26 @@ HttpResponse ServeHandler::handleChatCompletions(const HttpRequest& req, int cli
 
     result.model = chat_req.model;
     result.prompt_tokens = static_cast<int>(prompt.size() / 4);
+    result.conversation_id = chat_req.conversation_id;
+
+    // Store conversation history
+    {
+        auto& history = conversations_[chat_req.conversation_id];
+        // Append user messages and assistant response
+        if (result.tool_calls.empty()) {
+            history.push_back({"assistant", result.content});
+        } else {
+            // For tool calls, store the tool call info as content
+            std::string tc_json = "[";
+            for (size_t i = 0; i < result.tool_calls.size(); ++i) {
+                if (i > 0) tc_json += ",";
+                tc_json += "{\"name\":\"" + result.tool_calls[i].name +
+                           "\",\"arguments\":" + result.tool_calls[i].arguments + "}";
+            }
+            tc_json += "]";
+            history.push_back({"assistant", tc_json});
+        }
+    }
 
     metrics.trackInference();
     metrics.trackToken(result.prompt_tokens + result.completion_tokens);
@@ -809,6 +928,9 @@ std::string ServeHandler::formatChatResponse(const ChatResponse& resp) {
     obj["object"] = json::Value("chat.completion");
     obj["created"] = json::Value(static_cast<int64_t>(std::time(nullptr)));
     obj["model"] = json::Value(resp.model);
+    if (!resp.conversation_id.empty()) {
+        obj["conversation_id"] = json::Value(resp.conversation_id);
+    }
 
     json::Array choices;
     json::Object choice;

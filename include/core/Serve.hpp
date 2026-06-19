@@ -33,6 +33,7 @@ struct ChatRequest {
     std::vector<ChatMessage> messages;
     std::string tools_json;     // serialized tools array, empty if none
     std::string tool_choice;    // "auto", "none", "required", or function name
+    std::string conversation_id;
     int max_tokens{256};
     double temperature{0.7};
     double top_p{0.9};
@@ -51,6 +52,7 @@ struct ChatResponse {
     std::string model;
     std::string content;
     std::vector<ToolCall> tool_calls;
+    std::string conversation_id;
     std::string finish_reason{"stop"};
     int prompt_tokens{0};
     int completion_tokens{0};
@@ -74,6 +76,9 @@ public:
     void setMemoryStore(std::shared_ptr<MemoryStore> memory) { memory_ = std::move(memory); }
     MemoryStore* memoryStore() const { return memory_.get(); }
 
+    void setApiKey(const std::string& key) { api_key_ = key; }
+    const std::string& apiKey() const { return api_key_; }
+
     bool start();
     void stop();
     bool isRunning() const { return running_; }
@@ -91,9 +96,11 @@ private:
     int server_fd_{-1};
     bool running_{false};
     bool agent_mode_{false};
+    std::string api_key_;
     std::vector<ModelSpec> model_specs_;
     std::unordered_map<std::string, std::unique_ptr<ModelBackend>> backends_;
     std::shared_ptr<MemoryStore> memory_;
+    std::unordered_map<std::string, std::vector<ChatMessage>> conversations_;
     MemoryManager mem_mgr_;
 
     // Look up a backend by model name

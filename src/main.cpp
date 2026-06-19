@@ -529,6 +529,7 @@ static void cmd_benchmark(int argc, char* argv[]) {
 static void cmd_serve(int argc, char* argv[]) {
     int port = 8080;
     bool agent_mode = false;
+    std::string api_key;
     struct ModelEntry {
         std::string name;
         std::string path;
@@ -542,6 +543,8 @@ static void cmd_serve(int argc, char* argv[]) {
             port = std::atoi(argv[++i]);
         } else if (std::strcmp(argv[i], "--agent-mode") == 0) {
             agent_mode = true;
+        } else if (std::strcmp(argv[i], "--api-key") == 0 && i + 1 < argc) {
+            api_key = argv[++i];
         } else if (std::strcmp(argv[i], "--ctx-size") == 0 && i + 1 < argc) {
             uint32_t sz = static_cast<uint32_t>(std::atoi(argv[++i]));
             if (models.empty()) {
@@ -578,6 +581,7 @@ static void cmd_serve(int argc, char* argv[]) {
     }
 
     ServeHandler server(port, agent_mode);
+    if (!api_key.empty()) server.setApiKey(api_key);
 
     for (const auto& entry : models) {
         server.addModel(entry.name, entry.path, entry.mmproj_path, entry.ctx_size);
@@ -908,6 +912,7 @@ static void print_usage(const char* prog) {
               << "  optimize            Run automatic optimization pipeline\n"
               << "  serve               OpenAI-compatible API server\n"
               << "    --port N            Port to listen on (default: 8080)\n"
+              << "    --api-key <key>     Require API key via Authorization: Bearer <key>\n"
               << "    --agent-mode        Enable agent/tool-calling defaults (temp=0.6, top_p=0.95)\n"
               << "    --model <path>      Path to GGUF model file (repeatable)\n"
               << "    --model <name>=<path>\n"
