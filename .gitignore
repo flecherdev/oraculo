@@ -27,4 +27,5 @@ venv/
 # Config overrides
 config/local_*
 
-./models
+models/
+*.gguf
